@@ -11,6 +11,10 @@
 PSP_MODULE_INFO("KGAMER Pong MemoryStick Fixed", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER);
 
+#define PSP_SAVEDATA_ROOT "ms0:/PSP/SAVEDATA"
+#define SAVE_DIR          "ms0:/PSP/SAVEDATA/KGAMERPONG"
+#define SAVE_FILE_PATH    "ms0:/PSP/SAVEDATA/KGAMERPONG/scores.properties"
+
 typedef enum {
     STATE_MENU,
     STATE_DIFFICULTY,
@@ -109,6 +113,12 @@ void setup_callbacks(void) {
     if (thid >= 0) sceKernelStartThread(thid, 0, NULL);
 }
 
+void ensure_savedata_dir(void) {
+    sceIoMkdir("ms0:/PSP", 0777);
+    sceIoMkdir(PSP_SAVEDATA_ROOT, 0777);
+    sceIoMkdir(SAVE_DIR, 0777);
+}
+
 void get_custom_key(char *wins_key, char *losses_key, int limit, float speed) {
     int speed_int = (int)(speed * 10.0f);
     sprintf(wins_key, "custom.limit%d.speed%d.wins", limit, speed_int);
@@ -116,7 +126,7 @@ void get_custom_key(char *wins_key, char *losses_key, int limit, float speed) {
 }
 
 int read_custom_score_from_file(const char *target_key) {
-    SceUID fd = sceIoOpen("scores.properties", PSP_O_RDONLY, 0777);
+    SceUID fd = sceIoOpen(SAVE_FILE_PATH, PSP_O_RDONLY, 0777);
     if (fd < 0) return 0;
 
     char buffer[4096];
@@ -146,7 +156,7 @@ void update_pinned_main_menu_data(void) {
 }
 
 void load_scores(void) {
-    SceUID fd = sceIoOpen("scores.properties", PSP_O_RDONLY, 0777);
+    SceUID fd = sceIoOpen(SAVE_FILE_PATH, PSP_O_RDONLY, 0777);
     if (fd < 0) return;
 
     char buffer[4096];
@@ -191,6 +201,8 @@ void load_scores(void) {
 }
 
 void save_scores(void) {
+    ensure_savedata_dir();
+
     char c_win_key[64], c_loss_key[64];
     get_custom_key(c_win_key, c_loss_key, ms_data.custom_saved_limit, ms_data.custom_saved_speed);
 
@@ -199,7 +211,7 @@ void save_scores(void) {
     ms_data.current_custom_wins = 0;
     ms_data.current_custom_losses = 0;
 
-    SceUID fd = sceIoOpen("scores.properties", PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    SceUID fd = sceIoOpen(SAVE_FILE_PATH, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
     if (fd < 0) return;
 
     char out[8192];
@@ -548,7 +560,7 @@ int main(void) {
         }
         else if (current_state == STATE_STATS) {
             pspDebugScreenPrintf("\n      === scores.properties VIEWER ===\n");
-            pspDebugScreenPrintf("      Path: ./scores.properties\n\n");
+            pspDebugScreenPrintf("      Path: %s\n\n", SAVE_FILE_PATH);
             pspDebugScreenPrintf("      ultra.easy.wins=%d | losses=%d\n", ms_data.wins_ultra, ms_data.losses_ultra);
             pspDebugScreenPrintf("      easy.wins=%d | losses=%d\n", ms_data.wins_easy, ms_data.losses_easy);
             pspDebugScreenPrintf("      medium.wins=%d | losses=%d\n", ms_data.wins_medium, ms_data.losses_medium);
