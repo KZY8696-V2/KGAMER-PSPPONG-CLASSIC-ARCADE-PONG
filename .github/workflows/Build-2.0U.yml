@@ -1,0 +1,51 @@
+name: Build PSP Pong
+
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: pspdev/pspdev:latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build project
+        run: |
+          make
+
+      - name: Package UMD ISO
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends genisoimage
+
+          rm -rf umd_build umd_work
+          mkdir -p umd_work umd_build/PSP_GAME/SYSDIR
+
+          cp EBOOT.PBP umd_work/EBOOT.PBP
+          (cd umd_work && unpack-pbp EBOOT.PBP)
+
+          if [ ! -f umd_work/DATA.PSP ]; then
+            echo "DATA.PSP bulunamadi."
+            exit 1
+          fi
+
+          cp umd_work/DATA.PSP umd_build/PSP_GAME/SYSDIR/BOOT.BIN
+          [ -f umd_work/PARAM.SFO ] && cp umd_work/PARAM.SFO umd_build/PSP_GAME/PARAM.SFO
+          [ -f umd_work/ICON0.PNG ] && cp umd_work/ICON0.PNG umd_build/PSP_GAME/ICON0.PNG
+          [ -f umd_work/PIC1.PNG ] && cp umd_work/PIC1.PNG umd_build/PSP_GAME/PIC1.PNG
+
+          genisoimage -iso-level 2 -o KGAMER-Pong.iso -V "KGAMERPONG" umd_build
+
+      - name: Upload EBOOT.PBP
+        uses: actions/upload-artifact@v4
+        with:
+          name: KGAMER-Pong-EBOOT
+          path: EBOOT.PBP
+
+      - name: Upload UMD ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: KGAMER-Pong-UMD-ISO
+          path: KGAMER-Pong.iso
