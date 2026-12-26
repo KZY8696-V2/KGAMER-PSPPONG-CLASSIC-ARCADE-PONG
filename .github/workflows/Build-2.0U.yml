@@ -18,23 +18,138 @@ jobs:
 
       - name: Package UMD ISO
         run: |
-          apt-get update && apt-get install -y --no-install-recommends genisoimage
-
           rm -rf umd_build umd_work
           mkdir -p umd_work umd_build/PSP_GAME/SYSDIR
 
           cp EBOOT.PBP umd_work/EBOOT.PBP
           (cd umd_work && unpack-pbp EBOOT.PBP)
 
-          if [ ! -f umd_work/DATA.PSP ]; then
-            echo "DATA.PSP bulunamadi."
+          if [ ! -s umd_work/DATA.PSP ]; then
+            echo "DATA.PSP bulunamadi veya bos."
             exit 1
           fi
 
           cp umd_work/DATA.PSP umd_build/PSP_GAME/SYSDIR/BOOT.BIN
-          [ -f umd_work/PARAM.SFO ] && cp umd_work/PARAM.SFO umd_build/PSP_GAME/PARAM.SFO
-          
-          genisoimage -iso-level 2 -o KGAMER-Pong.iso -V "KGAMERPONG" umd_build
+          [ -s umd_work/PARAM.SFO ] && cp umd_work/PARAM.SFO umd_build/PSP_GAME/PARAM.SFO
+
+          python3 - <<'EOF'
+          import os, struct
+
+          SECTOR = 2048
+          root_dir = "umd_build"
+          out_iso = "KGAMER-Pong.iso"
+
+          def pad_sector(b):
+              rem = len(b) % SECTOR
+              return b + (b"\x00" * ((SECTOR - rem) % SECTOR))
+
+          def le_be_32(v):
+              return struct.pack("<I", v) + struct.pack(">I", v)
+
+          def le_be_16(v):
+              return struct.pack("<H", v) + struct.pack(">H", v)
+
+          def iso_name(name, is_dir=False):
+              u = name.upper()
+              if is_dir:
+                  return u.encode("ascii", "replace")[:31]
+              if "." in u:
+                  base, ext = u.rsplit(".", 1)
+                  return f"{base[:8]}.{ext[:3]}".encode("ascii", "replace")
+              return u[:8].encode("ascii", "replace")
+
+          dirs = [""]
+          for cur, subdirs, files in os.walk(root_dir):
+              rel = os.path.relpath(cur, root_dir)
+              rel = "" if rel == "." else rel.replace("\\", "/")
+              for sd in sorted(subdirs):
+                  p = f"{rel}/{sd}" if rel else sd
+                  dirs.append(p)
+
+          file_entries = []
+          for d in dirs:
+              fs_dir = os.path.join(root_dir, d) if d else root_dir
+              for fn in sorted(os.listdir(fs_dir)):
+                  fp = os.path.join(fs_dir, fn)
+                  if os.path.isfile(fp) and os.path.getsize(fp) > 0:
+                      rel_file = f"{d}/{fn}" if d else fn
+                      file_entries.append((d, fn, fp, os.path.getsize(fp), rel_file))
+
+          dir_start_sector = 18
+          dir_sectors = {d: dir_start_sector + i for i, d in enumerate(dirs)}
+
+          cur_sector = dir_start_sector + len(dirs)
+          file_sectors = {}
+          for _, _, _, size, rel_file in file_entries:
+              file_sectors[rel_file] = cur_sector
+              cur_sector += max(1, (size + SECTOR - 1) // SECTOR)
+
+          total_sectors = max(cur_sector, 20)
+
+          def make_dir_record(ident_bytes, lba, size, flags, parent_lba=None):
+              rec_len = 33 + len(ident_bytes)
+              if rec_len % 2 == 1:
+                  rec_len += 1
+              rec = bytearray(rec_len)
+              rec[0] = rec_len
+              rec[2:10] = le_be_32(lba)
+              rec[10:18] = le_be_32(size)
+              rec[18:25] = bytes([80, 1, 1, 0, 0, 0, 0])
+              rec[25] = flags
+              rec[26:28] = le_be_16(1)
+              rec[28] = len(ident_bytes)
+              rec[29:29 + len(ident_bytes)] = ident_bytes
+              return bytes(rec)
+
+          dir_blobs = {}
+          for d in dirs:
+              buf = bytearray()
+              d_lba = dir_sectors[d]
+              parent_d = d.rsplit("/", 1)[0] if "/" in d else ""
+              p_lba = dir_sectors[parent_d] if d else d_lba
+              buf += make_dir_record(b"\x00", d_lba, SECTOR, 0x02)
+              buf += make_dir_record(b"\x01", p_lba, SECTOR, 0x02)
+              for sub in dirs:
+                  if sub != d:
+                      sub_parent = sub.rsplit("/", 1)[0] if "/" in sub else ""
+                      if sub_parent == d:
+                          sub_name = sub.rsplit("/", 1)[-1]
+                          buf += make_dir_record(iso_name(sub_name, True), dir_sectors[sub], SECTOR, 0x02)
+              for fd_dir, fn, fp, fsize, rel_file in file_entries:
+                  if fd_dir == d:
+                      buf += make_dir_record(iso_name(fn, False), file_sectors[rel_file], fsize, 0x00)
+              dir_blobs[d] = pad_sector(bytes(buf))
+
+          pvd = bytearray(SECTOR)
+          pvd[0] = 1
+          pvd[1:6] = b"CD001"
+          pvd[6] = 1
+          pvd[40:72] = b"KGAMERPONG".ljust(32, b" ")
+          pvd[80:88] = le_be_32(total_sectors)
+          pvd[120:124] = le_be_16(1)
+          pvd[124:128] = le_be_16(1)
+          pvd[128:132] = le_be_16(SECTOR)
+          root_rec = make_dir_record(b"\x00", dir_sectors[""], SECTOR, 0x02)
+          pvd[156:156 + len(root_rec)] = root_rec
+          pvd[881] = 1
+
+          terminator = bytearray(SECTOR)
+          terminator[0] = 255
+          terminator[1:6] = b"CD001"
+          terminator[6] = 1
+
+          with open(out_iso, "wb") as out:
+              out.write(b"\x00" * (16 * SECTOR))
+              out.write(pvd)
+              out.write(terminator)
+              for d in dirs:
+                  out.write(dir_blobs[d])
+              for _, _, fp, _, _ in file_entries:
+                  with open(fp, "rb") as f:
+                      out.write(pad_sector(f.read()))
+
+          print("Olusturulan ISO:", out_iso, "Boyut:", os.path.getsize(out_iso))
+          EOF
 
       - name: Upload EBOOT.PBP
         uses: actions/upload-artifact@v4
